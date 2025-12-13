@@ -1,7 +1,11 @@
 fastapi
 uvicorn[standard]
-scikit-learn
-nltk
-pandas
-numpy
 bs4
+numpy
+pandas
+scikit-learn==1.6.1
+nltk
+matplotlib
+seaborn
+wordcloud
+joblib

@@ -1,86 +1,73 @@
-# main.py
 import os
-import logging
-from fastapi import FastAPI, Request, HTTPException
-from fastapi.responses import FileResponse, JSONResponse
+import sys
+from fastapi import FastAPI, Request
+from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 
-from src.pipeline.predict_pipeline import PredictPipeline, CustomData
-
-logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger(__name__)
-
-app = FastAPI(title="SMS Spam Classifier API", version="1.0.0")
+from src.pipeline.predict_pipeline import PredictPipeline
+from src.logger import logging
+from src.exception import CustomException
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-templates_dir = os.path.join(BASE_DIR, "templates")  # put index.html here
-static_dir = os.path.join(BASE_DIR, "static")
 
-# create static dir if missing and mount
-if not os.path.exists(static_dir):
-    os.makedirs(static_dir)
-app.mount("/static", StaticFiles(directory=static_dir), name="static")
+app = FastAPI(
+    title="SMS Spam Classifier",
+    description="Detect whether an SMS is Spam or Ham",
+    version="1.0.0"
+)
 
-# instantiate pipeline once
+# Serve static files
+app.mount("/static", StaticFiles(directory=os.path.join(BASE_DIR, "static")), name="static")
+
+# Load ML pipeline once
 predict_pipeline = PredictPipeline()
+
+
+class SMSRequest(BaseModel):
+    message: str
+
+
+@app.get("/", response_class=HTMLResponse)
+def home():
+    try:
+        with open(os.path.join(BASE_DIR, "templates", "index.html"), "r", encoding="utf-8") as f:
+            return HTMLResponse(content=f.read())
+    except Exception as e:
+        raise CustomException(e, sys)
+
 
 @app.get("/health")
 def health_check():
     return {"status": "ok"}
 
-@app.get("/", response_class=FileResponse)
-def serve_home():
-    index_path = os.path.join(templates_dir, "index.html")
-    if not os.path.exists(index_path):
-        raise HTTPException(status_code=404, detail="index.html not found in templates/")
-    return FileResponse(index_path)
 
 @app.post("/predict")
-async def predict_sms(request: Request):
-    """
-    Accept flexible payloads:
-      - JSON: {"message": "..."} or {"text":"..."}
-      - form data (application/x-www-form-urlencoded) with key 'message' or 'text'
-    """
+def predict_sms(request: SMSRequest):
     try:
-        # try to parse JSON, fallback to form data
-        try:
-            payload = await request.json()
-        except Exception:
-            form = await request.form()
-            payload = dict(form)
+        msg = request.message.strip()
+        if not msg:
+            return {"label": "Unknown", "confidence": None}
 
-        logger.info(f"/predict received payload: {payload}")
-
-        # accept either key
-        msg = None
-        if isinstance(payload, dict):
-            msg = payload.get("message") or payload.get("text") or payload.get("sms") or payload.get("msg")
-
-        if not msg or not str(msg).strip():
-            return JSONResponse(status_code=400, content={"label": "Unknown", "prediction": None, "confidence": None, "error": "Empty message"})
-
-        msg = str(msg).strip()
-
-        data = CustomData(message=msg)
-        messages = data.get_data_as_list()
-        preds = predict_pipeline.predict(messages)
+        preds = predict_pipeline.predict(msg)
         pred = int(preds[0])
 
-        # mapping: 1 => SPAM, 0 => HAM
         label = "SPAM" if pred == 1 else "HAM"
 
         confidence = None
-        try:
-            if hasattr(predict_pipeline.model, "predict_proba"):
-                proba = predict_pipeline.model.predict_proba(predict_pipeline.preprocessor.transform(messages))
-                confidence = float(proba[0, pred])
-        except Exception as e:
-            logger.warning(f"Confidence not available: {e}")
-            confidence = None
+        if hasattr(predict_pipeline.model, "predict_proba"):
+            cleaned = predict_pipeline.dt._clean_text(msg)
+            proba = predict_pipeline.model.predict_proba(
+                predict_pipeline.preprocessor.transform([cleaned])
+            )
+            confidence = float(proba[0][pred])
 
-        return {"label": label, "prediction": pred, "confidence": confidence, "message": msg}
+        return {
+            "label": label,
+            "prediction": pred,
+            "confidence": confidence
+        }
 
-    except Exception as exc:
-        logger.exception("Prediction failed")
-        raise HTTPException(status_code=500, detail="Internal server error")
+    except Exception as e:
+        logging.error(str(e))
+        raise CustomException(e, sys)

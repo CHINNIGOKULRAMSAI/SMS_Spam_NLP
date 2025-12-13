@@ -25,12 +25,9 @@ class PredictPipeline:
         returns: list/array of numeric predictions (0/1)
         """
         try:
-            if isinstance(features, (list, tuple)):
-                texts = list(features)
-            else:
-                texts = [features]
-
+            texts = features if isinstance(features, list) else [features]
             cleaned = [self.dt._clean_text(str(t) if t is not None else "") for t in texts]
+            
             X = self.preprocessor.transform(cleaned)
             preds = self.model.predict(X)
             return preds
